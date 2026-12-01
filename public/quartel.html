@@ -233,6 +233,14 @@
   .draw-pick .m-title { margin: 6px 0 10px; }
   .draw-roll { font-family: var(--mono); font-size: 14px; color: var(--gold); text-align: center; padding: 8px 0; animation: pulse 0.4s ease infinite alternate; }
   @keyframes pulse { from { opacity: 0.4; } to { opacity: 1; } }
+  .draw-duration { margin-top: 14px; text-align: left; }
+  .draw-duration input { min-height: 48px; font-family: var(--mono); }
+  .chip.is-on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .date-badge { appearance: none; cursor: pointer; font: inherit; font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: transparent; display: inline-flex; align-items: center; gap: 5px; }
+  .date-badge svg { width: 13px; height: 13px; flex: none; }
+  .date-badge.soon { color: var(--gold); border-color: rgba(242,181,58,0.55); background: rgba(242,181,58,0.08); }
+  .date-badge.today { color: #1a1205; background: var(--gold); border-color: var(--gold); animation: pulse 0.9s ease infinite alternate; }
+  .date-badge.past { color: var(--red); border-color: rgba(239,91,91,0.5); }
 
   /* Missões */
   .seg { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px; margin-bottom: 12px; }
@@ -573,6 +581,10 @@
               <input id="lootPa" inputmode="numeric" placeholder="0" autocomplete="off" />
             </div>
           </div>
+          <div class="field">
+            <label for="lootDate">Fazer até / Data da atividade <span style="text-transform:none;letter-spacing:0">(opcional)</span></label>
+            <input id="lootDate" type="date" autocomplete="off" />
+          </div>
           <label class="check" style="min-height:44px;margin-bottom:12px">
             <input type="checkbox" id="lootAsGoal" checked />
             <span>Criar meta no Cofre automaticamente</span>
@@ -690,7 +702,7 @@
   const defaults = {
     money: 0,
     pa: 0,
-    timer: { endsAt: null, sessions: 0, streak: 0, best: 0, targetId: null, mode: "foco", activeSubId: null },
+    timer: { endsAt: null, sessions: 0, streak: 0, best: 0, targetId: null, mode: "foco", activeSubId: null, mins: null },
     history: [],
     moneyLog: [],
     draw: { date: null, missionId: null },
@@ -741,7 +753,13 @@
       s.migratedV2 = true;
     }
     (s.missions || []).forEach((m, i) => { if (typeof m.order !== "number") m.order = i; });
-    (s.loot || []).forEach((l, i) => { if (typeof l.order !== "number") l.order = i; });
+    (s.loot || []).forEach((l, i) => {
+      if (typeof l.order !== "number") l.order = i;
+      if (l.dueDate === undefined) l.dueDate = null;
+      if (l.lembreteVesperaVisto === undefined) l.lembreteVesperaVisto = false;
+      if (l.lembreteDiaVisto === undefined) l.lembreteDiaVisto = false;
+      if (l.defaultMins === undefined) l.defaultMins = null;
+    });
     (s.bills || []).forEach((b) => { if (b.remAt === undefined) b.remAt = null; if (b.remConfirmed === undefined) b.remConfirmed = false; });
   }
   function load() {
@@ -804,7 +822,7 @@
   }
   function markSaved() { state.savedAt = Date.now(); try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} }
 
-  const ui = { col: 0, zone: "all", open: new Set(), editPa: null };
+  const ui = { col: 0, zone: "all", open: new Set(), editPa: null, drawMins: null, lootDateEdit: null };
 
   const $ = (id) => document.getElementById(id);
   const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
@@ -910,6 +928,46 @@
     if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 500]);
   }
 
+  /* Lembretes da Vitrine: véspera (1 dia antes) e o próprio dia.
+     Cada um é confirmado separadamente (lembreteVesperaVisto / lembreteDiaVisto). */
+  function lootDueReminders() {
+    const tk = todayKey();
+    const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+    const tkTomorrow = todayKey(tomorrow);
+    const out = [];
+    state.loot.forEach((l) => {
+      if (l.wonAt || !l.dueDate) return;
+      if (l.dueDate === tkTomorrow && !l.lembreteVesperaVisto) out.push({ item: l, kind: "vespera" });
+      else if (l.dueDate === tk && !l.lembreteDiaVisto) out.push({ item: l, kind: "dia" });
+    });
+    return out;
+  }
+  let currentReminder = null;
+  function renderReminderModal() {
+    const host = $("reminderModalHost");
+    if (!currentReminder) { host.innerHTML = ""; return; }
+    const { item, kind } = currentReminder;
+    const title = kind === "vespera" ? "Amanhã é o prazo/dia da atividade da Vitrine!" : "Hoje é o dia da atividade da Vitrine!";
+    host.innerHTML = `<div class="modal-backdrop">
+      <div class="modal-alert" role="alertdialog" aria-modal="true" aria-label="${esc(title)}">
+        <div class="modal-ico">🔔</div>
+        <h2>${esc(title)}</h2>
+        <p>${kind === "vespera" ? "Falta 1 dia:" : "Chegou o dia:"}</p>
+        <div class="modal-item">${esc(item.name)}</div>
+        <button type="button" class="btn btn-gold" data-act="confirm-reminder" data-id="${item.id}">Confirmar que Vi o Lembrete</button>
+        <button type="button" class="btn btn-ghost" data-act="goto" data-tab="vitrine">Ver na Vitrine</button>
+      </div>
+    </div>`;
+  }
+  function checkLootReminders() {
+    if (currentReminder) return;
+    const pending = lootDueReminders();
+    if (!pending.length) return;
+    currentReminder = pending[0];
+    renderReminderModal();
+    startReminderLoop({ name: currentReminder.item.name, id: `loot-${currentReminder.item.id}-${currentReminder.kind}` });
+  }
+
   let reminderLoopIv = null;
   let reminderNotify = null;
   function stopReminderLoop() {
@@ -924,7 +982,7 @@
       if (("Notification" in window) && Notification.permission === "granted") {
         try {
           if (reminderNotify) reminderNotify.close();
-          reminderNotify = new Notification("Lembrete do Cofre", { body: item.name, tag: "qg-reminder-" + item.id, requireInteraction: true });
+          reminderNotify = new Notification(currentReminder && currentReminder.kind === "dia" ? "Lembrete do dia — Vitrine" : currentReminder && currentReminder.kind === "vespera" ? "Lembrete de véspera — Vitrine" : "Lembrete do Cofre", { body: item.name, tag: "qg-reminder-" + item.id, requireInteraction: true });
         } catch {}
       }
     }, 4000);
@@ -958,6 +1016,7 @@
     const t = state.timer;
     const mode = MODES[t.mode] || MODES.foco;
     t.endsAt = null;
+    t.mins = null;
     let msg;
     if (t.mode === "descanso") {
       msg = "Descanso concluído. De volta ao combate!";
@@ -967,7 +1026,7 @@
       t.sessions += 1;
       state.pa += mode.pa;
       const m = t.targetId && findMission(t.targetId);
-      const entry = { id: uid(), mission: m ? m.title : "", mode: mode.label, mins: mode.mins, pa: mode.pa, at: Date.now() };
+      const entry = { id: uid(), mission: m ? m.title : "", mode: mode.label, mins: t.mins || mode.mins, pa: mode.pa, at: Date.now() };
       state.history.unshift(entry);
       state.history = state.history.slice(0, 200);
       mirrorSession(entry);
@@ -991,13 +1050,14 @@
     const mode = MODES[t.mode] || MODES.foco;
     stopTick();
     t.endsAt = null;
+    t.mins = null;
     const m = t.targetId && findMission(t.targetId);
     if (t.mode !== "descanso") {
       t.streak += 1;
       t.best = Math.max(t.best, t.streak);
       t.sessions += 1;
       state.pa += mode.pa;
-      const entry = { id: uid(), mission: m ? m.title : "", mode: mode.label, mins: mode.mins, pa: mode.pa, at: Date.now() };
+      const entry = { id: uid(), mission: m ? m.title : "", mode: mode.label, mins: t.mins || mode.mins, pa: mode.pa, at: Date.now() };
       state.history.unshift(entry);
       state.history = state.history.slice(0, 200);
       mirrorSession(entry);
@@ -1018,7 +1078,7 @@
 
   function renderTimer() {
     const t = state.timer;
-    const dur = modeMs(t.mode);
+    const dur = t.mins ? t.mins * 60000 : modeMs(t.mode);
     const running = !!t.endsAt;
     const startBtn = $("startBtn"), abortBtn = $("abortBtn"), finishBtn = $("finishBtn"), status = $("timerStatus");
     let remaining = dur;
@@ -1144,6 +1204,7 @@
   $("startBtn").addEventListener("click", () => {
     if (state.timer.endsAt) return;
     unlockAudio();
+    state.timer.mins = null;
     state.timer.endsAt = Date.now() + modeMs(state.timer.mode);
     const m = state.timer.targetId && state.timer.mode !== "descanso" && findMission(state.timer.targetId);
     save();
@@ -1152,7 +1213,7 @@
   });
   $("abortBtn").addEventListener("click", () => {
     if (!confirm("Abortar a missão? Você não receberá o PA.")) return;
-    state.timer.endsAt = null; save(); stopTick(); renderTimer();
+    state.timer.endsAt = null; state.timer.mins = null; save(); stopTick(); renderTimer();
     toast("Missão abortada.", "red");
   });
   function resyncTimer() {
@@ -1258,15 +1319,25 @@
     const m = state.draw && state.draw.missionId && findMission(state.draw.missionId) && state.draw.date === todayKey()
       ? findMission(state.draw.missionId) : null;
     if (!m) {
+      ui.drawMins = null;
       box.innerHTML = rolling ? "" : `<p class="hint" style="margin:12px 0 0;text-align:center">Toque no dado para sortear uma missão "A Fazer" de hoje.</p>`;
       return;
     }
     const mins = m.col === 1 ? "—" : (state.timer.targetId === m.id && state.timer.endsAt ? Math.ceil((state.timer.endsAt - Date.now()) / 60000) + " min" : "5–20 min");
+    const selMins = ui.drawMins || m.defaultMins || 5;
+    const chips = [5, 10, 15, 20, 30, 45, 60].map((v) => `<button type="button" class="chip ${selMins === v ? "is-on" : ""}" data-dmins="${v}">${v}</button>`).join("");
+    const durationBlock = m.col === 1 || (state.timer.targetId === m.id && state.timer.endsAt) ? "" : `
+      <div class="draw-duration">
+        <label for="drawMinsInput">Duração da sessão (minutos)</label>
+        <div class="chips" style="margin-bottom:10px">${chips}</div>
+        <input id="drawMinsInput" type="number" min="1" max="480" step="1" inputmode="numeric" value="${selMins}" aria-label="Duração personalizada em minutos" />
+      </div>`;
     box.innerHTML = `<div class="draw-pick ${rolling ? "rolling" : ""}">
       <div class="m-tags"><span class="zone">${esc(m.zone || "Geral")}</span><span class="badge cyan">Sorteada</span></div>
       <h3 class="m-title">${esc(m.title)}</h3>
       <div class="m-meta"><span>Duração: ${mins}</span><span class="focus">+${m.focus ? m.focus : 1} XP ao concluir</span></div>
-      ${rolling ? `<div class="draw-roll">Sorteando…</div>` : `<div class="draw-row" style="margin-top:10px">
+      ${rolling ? `<div class="draw-roll">Sorteando…</div>` : `${durationBlock}
+      <div class="draw-row" style="margin-top:10px">
         <button class="btn btn-gold" type="button" data-act="draw-start" data-id="${m.id}">Iniciar Agora</button>
         <button class="btn btn-ghost" type="button" data-act="draw" ${rolling ? "disabled" : ""}>Sortear Outra</button>
       </div>`}
@@ -1298,6 +1369,7 @@
       if (bigBtn) { bigBtn.disabled = false; bigBtn.classList.remove("rolling"); }
       const chosen = pick();
       state.draw = { date: todayKey(), missionId: chosen.id };
+      ui.drawMins = chosen.defaultMins || null;
       markSaved(); save();
       renderDraw();
       toast(`Missão sorteada: ${chosen.title}`, "cyan");
@@ -1307,13 +1379,30 @@
   function startDrawnMission(id) {
     const m = findMission(id); if (!m) return;
     if (state.timer.endsAt) { toast("Já há uma missão em andamento no Moedor.", "red"); return; }
+    const inp = $("drawMinsInput");
+    let mins = inp ? parseInt(inp.value, 10) : ui.drawMins;
+    if (!Number.isInteger(mins) || mins < 1) mins = m.defaultMins || 5;
+    mins = Math.min(480, mins);
     state.timer.targetId = m.id;
     state.timer.mode = "foco";
-    state.timer.endsAt = Date.now() + modeMs("foco");
+    state.timer.mins = mins;
+    state.timer.endsAt = Date.now() + mins * 60000;
     unlockAudio();
     markSaved(); save(); renderAll(); startTick(); showTab("moedor");
-    toast(`Atacando: ${m.title} · 5 min no relógio.`, "gold");
+    toast(`Atacando: ${m.title} · ${mins} min no relógio.`, "gold");
   }
+
+  document.addEventListener("click", (e) => {
+    const c = e.target.closest("[data-dmins]");
+    if (!c) return;
+    ui.drawMins = Number(c.dataset.dmins);
+    renderDraw();
+  });
+  document.addEventListener("input", (e) => {
+    if (e.target.id !== "drawMinsInput") return;
+    const v = parseInt(e.target.value, 10);
+    ui.drawMins = Number.isInteger(v) && v > 0 ? v : null;
+  });
 
   $("missionForm").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1359,6 +1448,19 @@
   });
 
   document.addEventListener("submit", (e) => {
+    const df = e.target.closest("[data-lootdate]");
+    if (df) {
+      e.preventDefault();
+      const l = findLoot(df.dataset.lootdate);
+      if (!l) return;
+      l.dueDate = df.querySelector("input").value || null;
+      l.lembreteVesperaVisto = false;
+      l.lembreteDiaVisto = false;
+      ui.lootDateEdit = null;
+      save(); renderVitrine(); checkLootReminders();
+      toast(l.dueDate ? "Data atualizada. Lembretes reativados." : "Data removida.", "cyan");
+      return;
+    }
     const pf = e.target.closest("[data-paedit]");
     if (pf) {
       e.preventDefault();
@@ -1687,6 +1789,38 @@
   }));
 
   /* VITRINE */
+  const calBadgeIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
+  function dueInfo(dueDate) {
+    const tk = todayKey();
+    if (!dueDate || dueDate < tk) return { cls: dueDate && dueDate < tk ? "past" : "", label: "" };
+    const [y, m, d] = dueDate.split("-").map(Number);
+    const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+    const isToday = dueDate === tk;
+    const isTomorrow = dueDate === todayKey(tomorrow);
+    const dd = `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}`;
+    if (isToday) return { cls: "today", label: `Hoje · ${dd}` };
+    if (isTomorrow) return { cls: "soon", label: `Amanhã · ${dd}` };
+    return { cls: "", label: `Fazer até ${dd}` };
+  }
+  function lootDueBadge(item) {
+    if (item.wonAt || !item.dueDate) return "";
+    const info = dueInfo(item.dueDate);
+    const label = info.label || (info.cls === "past" ? "Data passada" : "");
+    return `<button type="button" class="date-badge ${info.cls}" data-act="edit-loot-date" data-id="${item.id}" aria-label="Alterar data de ${esc(item.name)}">${calBadgeIcon}${label}</button>`;
+  }
+  function lootDateEditor(item) {
+    if (ui.lootDateEdit !== item.id) return "";
+    return `<form class="card" data-lootdate="${item.id}" novalidate style="padding:12px;margin-top:10px">
+      <div class="field" style="margin-bottom:10px">
+        <label for="lootDateEdit-${item.id}">Fazer até / Data da atividade</label>
+        <input id="lootDateEdit-${item.id}" type="date" value="${item.dueDate || ""}" />
+      </div>
+      <div class="row">
+        <button type="button" class="btn btn-ghost btn-sm" data-act="cancel-loot-date" data-id="${item.id}">Cancelar</button>
+        <button type="submit" class="btn btn-cyan btn-sm">Salvar data</button>
+      </div>
+    </form>`;
+  }
   function lootCard(item, goalRows) {
     const haveMoney = state.money >= item.money;
     const havePa = state.pa >= item.pa;
@@ -1697,8 +1831,7 @@
     if (item.wonAt) {
       const d = new Date(item.wonAt).toLocaleDateString("pt-BR");
       return `<article class="loot won">
-        <div class="loot-head"><h3 class="loot-name">${esc(item.name)}</h3><span class="badge won">Conquistado</span></div>
-        <div class="costs">
+        <div class="loot-head"><h3 class="loot-name">${esc(item.name)}</h3><span class="badge won">Conquistado</span></div>        <div class="costs">
           <div class="cost"><div class="k">Pago</div><div class="v">${fmt(item.money)}</div></div>
           <div class="cost"><div class="k">Gasto</div><div class="v">${item.pa} PA</div></div>
         </div>
@@ -1719,6 +1852,8 @@
 
     return `<article class="loot ${ready ? "ready" : ""}">
       <div class="loot-head"><h3 class="loot-name">${esc(item.name)}</h3><span class="badge ${ready ? "ready" : "locked"}">${ready ? "Liberado" : "Bloqueado"}</span></div>
+      ${lootDueBadge(item) ? `<div style="margin-top:8px">${lootDueBadge(item)}</div>` : ""}
+      ${lootDateEditor(item)}
       <div class="costs">
         <div class="cost money ${haveMoney ? "ok" : "miss"}"><div class="k">Custo R$</div><div class="v">${fmt(item.money)}</div><div class="bar"><i style="width:${pm}%"></i></div></div>
         <div class="cost pa ${havePa ? "ok" : "miss"}"><div class="k">Custo PA</div>${ui.editPa === item.id
@@ -1752,7 +1887,7 @@
     if (!name) { toast("Dê um nome à recompensa.", "red"); $("lootName").focus(); return; }
     if (!isFinite(money) || money < 0) { toast("Custo em R$ inválido.", "red"); $("lootMoney").focus(); return; }
     if (!Number.isInteger(pa) || pa < 0) { toast("Custo em PA inválido.", "red"); $("lootPa").focus(); return; }
-    const item = { id: uid(), name, money, pa, wonAt: null, createdAt: Date.now() };
+    const item = { id: uid(), name, money, pa, dueDate: $("lootDate").value || null, lembreteVesperaVisto: false, lembreteDiaVisto: false, defaultMins: null, wonAt: null, createdAt: Date.now() };
     state.loot.push(item);
     const asGoal = $("lootAsGoal").checked && money > 0;
     if (asGoal) addGoal({ name, target: money, lootId: item.id });
@@ -1830,6 +1965,32 @@
     if (!el) return;
     const act = el.dataset.act, id = el.dataset.id;
 
+    if (act === "edit-loot-date") {
+      const l = findLoot(id); if (!l) return;
+      ui.lootDateEdit = ui.lootDateEdit === id ? null : id;
+      renderVitrine();
+      return;
+    }
+
+    if (act === "cancel-loot-date") {
+      ui.lootDateEdit = null;
+      renderVitrine();
+      return;
+    }
+
+    if (act === "confirm-reminder") {
+      const { item, kind } = currentReminder || {};
+      if (!item || item.id !== id) return;
+      if (kind === "vespera") item.lembreteVesperaVisto = true;
+      else item.lembreteDiaVisto = true;
+      currentReminder = null;
+      stopReminderLoop();
+      renderReminderModal();
+      save(); renderVitrine();
+      toast("Lembrete confirmado. Obrigado!", "cyan");
+      return;
+    }
+
     if (act === "goto") { showTab(el.dataset.tab); return; }
 
     if (act === "seed") {
@@ -1880,6 +2041,7 @@
       const mins = Number(el.dataset.mins) || 5;
       const modeKey = mins === 20 ? "micro" : mins === 15 ? "p15" : "foco";
       state.timer.mode = modeKey;
+      state.timer.mins = null;
       state.timer.endsAt = Date.now() + modeMs(modeKey);
       unlockAudio();
       save(); renderAll(); startTick(); showTab("moedor");
@@ -2033,6 +2195,8 @@
   renderAll();
   if (state.timer.endsAt) startTick();
   pullState();
+  checkLootReminders();
+  setInterval(checkLootReminders, 60000);
 
   /* Estilos do banner e destaque de vencimento */
   const style = document.createElement("style");
