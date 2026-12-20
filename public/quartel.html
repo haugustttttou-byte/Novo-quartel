@@ -1220,6 +1220,9 @@
   $("targetSelect").addEventListener("change", (e) => {
     if (state.timer.endsAt) return;
     state.timer.targetId = e.target.value || null;
+    const m = state.timer.targetId && findMission(state.timer.targetId);
+    if (m && m.mins) $("moMins").value = m.mins;
+    if (m && m.pa != null) $("moPa").value = m.pa;
     save(); renderTarget(); renderMissoes();
   });
 
@@ -1522,6 +1525,55 @@
   });
 
   document.addEventListener("submit", (e) => {
+    const be = e.target.closest("[data-billedit]");
+    if (be) {
+      e.preventDefault();
+      const b = state.bills.find((x) => x.id === be.dataset.billedit);
+      if (!b) return;
+      const name = be.elements.name.value.trim();
+      if (!name) { toast("Dê um nome à conta.", "red"); return; }
+      const value = parseMoney(be.elements.value.value);
+      if (!isFinite(value) || value < 0) { toast("Valor inválido.", "red"); return; }
+      b.name = name;
+      b.value = value;
+      b.dueDate = be.elements.dueDate.value || null;
+      ui.editBill = null;
+      save(); renderAll();
+      toast("Conta atualizada.", "cyan");
+      return;
+    }
+    const ge = e.target.closest("[data-goaledit]");
+    if (ge) {
+      e.preventDefault();
+      const g = state.goals.find((x) => x.id === ge.dataset.goaledit);
+      if (!g || g.lootId) return;
+      const name = ge.elements.name.value.trim();
+      if (!name) { toast("Dê um nome à meta.", "red"); return; }
+      const target = parseMoney(ge.elements.target.value);
+      if (!isFinite(target) || target <= 0) { toast("Valor alvo inválido.", "red"); return; }
+      g.name = name;
+      g.target = target;
+      ui.editGoal = null;
+      save(); renderAll();
+      toast("Meta atualizada.", "cyan");
+      return;
+    }
+    const le = e.target.closest("[data-logedit]");
+    if (le) {
+      e.preventDefault();
+      const entry = state.moneyLog.find((x) => x.id === le.dataset.logedit);
+      if (!entry) return;
+      const v = parseMoney(le.elements.amount.value);
+      if (!isFinite(v) || v <= 0) { toast("Valor inválido.", "red"); return; }
+      const newAmount = (entry.amount >= 0 ? 1 : -1) * v;
+      state.money = round2(state.money + (newAmount - entry.amount));
+      entry.amount = newAmount;
+      entry.label = le.elements.label.value.trim() || null;
+      ui.editLog = null;
+      save(); renderAll(); bump($("hudMoney"));
+      toast("Registro atualizado. Saldo recalculado.", "cyan");
+      return;
+    }
     const mf = e.target.closest("[data-medit]");
     if (mf) {
       e.preventDefault();
@@ -1579,10 +1631,7 @@
     save(); ui.open.add(m.id); renderMissoes(); renderTarget();
     const again = document.querySelector(`[data-addsub="${m.id}"] input`);
     if (again) again.focus();
-    return;
-  }
-  if (!e.target.closest("[data-addsub]")) return;
-});
+  });
 
   function moveMissionTo(m, col) {
     m.col = Math.max(0, Math.min(1, col));
@@ -1627,7 +1676,19 @@
         const when = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
         const cls = e.amount >= 0 ? "plus" : "minus";
         const label = e.type === "loot" ? `Resgate: ${esc(e.label)}` : e.type === "bill" ? `Conta: ${esc(e.label)}` : e.label ? `${e.amount >= 0 ? "Depósito" : "Retirada"}: ${esc(e.label)}` : e.amount >= 0 ? "Depósito" : "Retirada";
-        return `<li><div><div>${label}</div><div class="when">${when}</div></div><div class="val ${cls}">${e.amount >= 0 ? "+" : "−"} ${fmt(Math.abs(e.amount))}</div></li>`;
+        if (ui.editLog === e.id) {
+          return `<li style="flex-wrap:wrap"><form data-logedit="${e.id}" novalidate style="width:100%">
+            <div class="row">
+              <div class="field" style="margin:0"><label>Valor</label><div class="input-prefix"><span>R$</span><input name="amount" inputmode="decimal" value="${String(Math.abs(e.amount)).replace(".", ",")}" /></div></div>
+              <div class="field" style="margin:0"><label>Descrição</label><input name="label" maxlength="60" value="${esc(e.label || "")}" /></div>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button type="button" class="btn btn-ghost btn-sm" data-act="cancel-edit-log">Cancelar</button>
+              <button type="submit" class="btn btn-cyan btn-sm">Salvar</button>
+            </div>
+          </form></li>`;
+        }
+        return `<li><div><div>${label}</div><div class="when">${when}</div></div><div style="display:flex;gap:6px;align-items:center"><span class="val ${cls}">${e.amount >= 0 ? "+" : "−"} ${fmt(Math.abs(e.amount))}</span><button class="icon-btn" style="min-height:36px;min-width:36px" data-act="edit-log" data-id="${e.id}" aria-label="Editar registro" title="Editar registro">${pencilIcon}</button></div></li>`;
       }).join("");
     }
     renderMetas();
@@ -1659,16 +1720,30 @@
         dueTag = `<span class="due-tag ${cls}">${label}</span>`;
       }
       const side = paid
-        ? '<span class="bill-paid">Pago neste mês</span>'
+        ? `<div class="bill-side"><span class="bill-paid">Pago neste mês</span><button class="icon-btn" data-act="edit-bill" data-id="${b.id}" aria-label="Editar conta ${esc(b.name)}" title="Editar conta">${pencilIcon}</button></div>`
         : `<div class="bill-side">
             <button class="btn btn-green" data-act="pay-bill" data-id="${b.id}" ${b.value > 0 ? "" : "disabled"} title="${b.value > 0 ? `Pagar ${fmt(b.value)}` : "Conta sem valor definido"}">Pagar</button>
             ${b.dueDate ? `<button class="icon-btn" data-act="bill-ics" data-id="${b.id}" aria-label="Baixar lembrete de calendário para ${esc(b.name)}" title="Baixar lembrete (.ics) para ${esc(b.name)}">${calIcon}</button>` : ""}
+            <button class="icon-btn" data-act="edit-bill" data-id="${b.id}" aria-label="Editar conta ${esc(b.name)}" title="Editar conta">${pencilIcon}</button>
             <button class="icon-btn" data-act="del-bill" data-id="${b.id}" aria-label="Excluir conta ${esc(b.name)}">${trashIcon}</button>
           </div>`;
+      const editor = ui.editBill === b.id
+        ? `<form class="card" data-billedit="${b.id}" novalidate style="padding:12px;margin:10px 0 0">
+            <div class="field"><label for="beName-${b.id}">Nome da conta</label><input id="beName-${b.id}" name="name" maxlength="40" value="${esc(b.name)}" /></div>
+            <div class="row">
+              <div class="field"><label for="beValue-${b.id}">Valor mensal</label><div class="input-prefix"><span>R$</span><input id="beValue-${b.id}" name="value" inputmode="decimal" value="${String(b.value).replace(".", ",")}" /></div></div>
+              <div class="field"><label for="beDate-${b.id}">Vencimento</label><input id="beDate-${b.id}" name="dueDate" type="date" value="${b.dueDate || ""}" /></div>
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-ghost btn-sm" data-act="cancel-edit-bill">Cancelar</button>
+              <button type="submit" class="btn btn-cyan btn-sm">Salvar</button>
+            </div>
+          </form>`
+        : "";
       return `<div class="bill ${overdueCls(b, tk, paid)}">
-        <div class="bill-name">${esc(b.name)}<small>${b.value > 0 ? `${fmt(b.value)}/mês` : "sem valor · exclua e cadastre com o valor"}${dueTag ? ` · ${dueTag}` : ""}</small></div>
+        <div class="bill-name">${esc(b.name)}<small>${b.value > 0 ? `${fmt(b.value)}/mês` : "sem valor"}${dueTag ? ` · ${dueTag}` : ""}</small></div>
         ${side}
-      </div>`;
+      </div>${editor}`;
     }).join("");
   }
   function overdueCls(b, tk, paid) {
@@ -1793,8 +1868,18 @@
         <div class="goal-actions">
           <button class="icon-btn" data-act="goal-up" data-id="${g.id}" ${i === 0 ? "disabled" : ""} aria-label="Aumentar prioridade de ${esc(g.name)}">↑</button>
           ${middle}
+          <button class="icon-btn" data-act="edit-goal" data-id="${g.id}" aria-label="Editar meta ${esc(g.name)}" title="Editar meta">${pencilIcon}</button>
           <button class="icon-btn" data-act="del-goal" data-id="${g.id}" aria-label="Excluir meta ${esc(g.name)}">${trashIcon}</button>
         </div>
+        ${ui.editGoal === g.id ? `<form class="card" data-goaledit="${g.id}" novalidate style="padding:12px;margin-top:10px">
+          <div class="field"><label for="geName-${g.id}">Nome da meta</label><input id="geName-${g.id}" name="name" maxlength="60" value="${esc(g.name)}" ${g.lootId ? "disabled" : ""} /></div>
+          <div class="field"><label for="geTarget-${g.id}">Valor alvo</label><div class="input-prefix"><span>R$</span><input id="geTarget-${g.id}" name="target" inputmode="decimal" value="${String(goalTarget(g)).replace(".", ",")}" ${g.lootId ? "disabled" : ""} /></div></div>
+          <div class="row">
+            <button type="button" class="btn btn-ghost btn-sm" data-act="cancel-edit-goal">Cancelar</button>
+            <button type="submit" class="btn btn-cyan btn-sm" ${g.lootId ? "disabled" : ""}>Salvar</button>
+          </div>
+          ${g.lootId ? '<p class="hint" style="margin:8px 0 0">Meta vinculada à Vitrine — edite o custo na recompensa.</p>' : ""}
+        </form>` : ""}
       </article>`;
     }).join("");
 
@@ -2071,6 +2156,37 @@
     if (act === "cancel-edit-mission") {
       ui.editMission = null;
       renderMissoes();
+      return;
+    }
+
+    if (act === "edit-bill") {
+      ui.editBill = ui.editBill === id ? null : id;
+      renderBills();
+      return;
+    }
+    if (act === "cancel-edit-bill") {
+      ui.editBill = null;
+      renderBills();
+      return;
+    }
+    if (act === "edit-goal") {
+      ui.editGoal = ui.editGoal === id ? null : id;
+      renderMetas();
+      return;
+    }
+    if (act === "cancel-edit-goal") {
+      ui.editGoal = null;
+      renderMetas();
+      return;
+    }
+    if (act === "edit-log") {
+      ui.editLog = ui.editLog === id ? null : id;
+      renderCofre();
+      return;
+    }
+    if (act === "cancel-edit-log") {
+      ui.editLog = null;
+      renderCofre();
       return;
     }
 
